@@ -1,0 +1,9 @@
+speech_emo/
+model/
+audio/
+*.wav
+*.mp3
+__pycache__/
+*.pyc
+.cache/
+*.log
