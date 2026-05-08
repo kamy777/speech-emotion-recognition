@@ -1,52 +1,48 @@
-# 使用 transformers 直接加载本地 wav2vec2 模型
-from transformers import Wav2Vec2Model, Wav2Vec2FeatureExtractor
 import torch
 import torchaudio
+import argparse
 import os
 
 # 本地模型路径
-wav2vec2_path = "wav2vec2_checkpoints/models--facebook--wav2vec2-base/snapshots/0b5b8e868dd84f03fd87d01f9c4ff0f080fecfe8"
+script_dir = os.path.dirname(os.path.abspath(__file__))
+wav2vec2_path = os.path.join(script_dir, "wav2vec2_checkpoints/models--facebook--wav2vec2-base/snapshots/0b5b8e868dd84f03fd87d01f9c4ff0f080fecfe8")
 emotion_model_path = os.path.expanduser("~/.cache/huggingface/hub/models--speechbrain--emotion-recognition-wav2vec2-IEMOCAP/snapshots/117a9c3dff08be81a3628eecf6a66b547ec1659b")
 
-# 加载 wav2vec2 基础模型 (不是 ForSequenceClassification)
-wav2vec2 = Wav2Vec2Model.from_pretrained(wav2vec2_path)
-feature_extractor = Wav2Vec2FeatureExtractor.from_pretrained(wav2vec2_path)
-
-# 加载情感分类头
-emotion_state_dict = torch.load(f"{emotion_model_path}/model.ckpt", map_location="cpu")
-# 提取分类层的权重 - 正确的键名是 '0.w.weight'
-output_mlp_weight = emotion_state_dict['0.w.weight']
-print(f"情感分类头权重形状: {output_mlp_weight.shape}")
+model = None
 
 # 创建新的分类模型 - 使用 Wav2Vec2Model + 自定义分类头
 class EmotionClassifier(torch.nn.Module):
-    def __init__(self, wav2vec2, num_classes=4):
+    def __init__(self, wav2vec2, output_mlp_weight, num_classes=4):
         super().__init__()
         self.wav2vec2 = wav2vec2
-        # 冻结 wav2vec2 参数
         for param in self.wav2vec2.parameters():
             param.requires_grad = False
-        # 自定义分类头
         self.classifier = torch.nn.Linear(768, num_classes)
-        # 加载预训练的分类头权重
         if output_mlp_weight.shape == (num_classes, 768):
             self.classifier.weight.data = output_mlp_weight
             self.classifier.bias.data = torch.zeros(num_classes)
-    
+
     def forward(self, x):
         with torch.no_grad():
-            # 获取 wav2vec2 的输出
             outputs = self.wav2vec2(x)
-            # 使用最后的隐藏状态
             hidden_states = outputs.last_hidden_state
-            # 平均池化
             pooled = hidden_states.mean(dim=1)
-            # 分类
             logits = self.classifier(pooled)
             return logits
 
-model = EmotionClassifier(wav2vec2)
-model.eval()
+
+def load_audio_model():
+    global model
+    if model is not None:
+        return model
+    from transformers import Wav2Vec2Model
+    wav2vec2 = Wav2Vec2Model.from_pretrained(wav2vec2_path, local_files_only=True)
+    emotion_state_dict = torch.load(f"{emotion_model_path}/model.ckpt", map_location="cpu")
+    output_mlp_weight = emotion_state_dict['0.w.weight']
+    print(f"情感分类头权重形状: {output_mlp_weight.shape}")
+    model = EmotionClassifier(wav2vec2, output_mlp_weight)
+    model.eval()
+    return model
 
 # 加载标签 - 解析 label_encoder.txt
 label_map = {}
@@ -59,11 +55,9 @@ with open(f"{emotion_model_path}/label_encoder.txt", "r") as f:
             idx = int(parts[1].strip())
             label_map[idx] = label
 
-# 按索引排序标签，包含所有4个情绪
 labels = [label_map[i] for i in range(4)]
 print("模型标签:", labels)
 
-# 为每个情绪定义对应的治愈文案
 healing_texts = {
     'hap': "你现在的好心情是珍贵的，继续保持内心的阳光，拥抱每一个美好的时刻。",
     'sad': "难过的时候请允许自己慢下来，给自己多一点耐心与温柔，明天会越来越好。",
@@ -78,31 +72,89 @@ label_display = {
     'neu': 'neutral'
 }
 
-# 读取音频并预处理
 sample_rate = 16000
-audio_path = "../audio/unknown.wav"  # 修改此路径为你的音频文件
-waveform, sr = torchaudio.load(audio_path)
-print(f"音频形状: {waveform.shape}, 采样率: {sr}")
 
-# 如果是多声道，转换为单声道
-if waveform.shape[0] > 1:
-    waveform = waveform.mean(dim=0, keepdim=True)
 
-# 重新采样到模型期望的 16k
-if sr != sample_rate:
-    resampler = torchaudio.transforms.Resample(sr, sample_rate)
-    waveform = resampler(waveform)
-    print(f"已重新采样到 {sample_rate} Hz")
+def classify_text(text: str) -> str:
+    text_lower = text.lower()
+    if any(word in text_lower for word in ['angry', 'anger', '愤怒', '生气', '气愤', '恼火', '暴怒', '恼']):
+        return 'ang'
+    if any(word in text_lower for word in ['sad', 'sadness', '伤心', '难过', '悲伤', '沮丧', '失落', '无助']):
+        return 'sad'
+    if any(word in text_lower for word in ['happy', 'joy', '开心', '快乐', '高兴', '喜悦', '幸福', '满足']):
+        return 'hap'
+    if any(word in text_lower for word in ['neutral', '平静', '冷静', '正常', '无感', '淡定', '还好', '一般']):
+        return 'neu'
+    if any(word in text_lower for word in ['love', '喜欢', '感激', '感谢', '温暖']):
+        return 'hap'
+    if any(word in text_lower for word in ['hate', '讨厌', '厌恶', '憎恨']):
+        return 'ang'
+    return 'neu'
 
-# 推理并输出情绪与治愈文案
-with torch.no_grad():
-    logits = model(waveform)
-    pred_idx = logits.argmax().item()
-    pred_label = labels[pred_idx]
+
+def output_result(pred_label: str, source: str, logits=None):
     display_label = label_display.get(pred_label, pred_label)
     healing = healing_texts.get(pred_label, "你所感受到的情绪都值得被理解和接纳，给自己多一点温柔。")
+    print("================ 情绪识别结果 =================")
+    print(f"输入来源: {source}")
+    print(f"预测情绪: {display_label}")
+    print(f"对应治愈文案: {healing}")
+    if logits is not None:
+        print(f"Logits: {logits}")
 
-print("================ 情绪识别结果 =================")
-print(f"预测情绪: {display_label}")
-print(f"对应治愈文案: {healing}")
-print(f"Logits: {logits}")
+
+def predict_audio(audio_path: str):
+    if not os.path.exists(audio_path):
+        raise FileNotFoundError(f"音频文件不存在: {audio_path}")
+    waveform, sr = torchaudio.load(audio_path)
+    print(f"音频形状: {waveform.shape}, 采样率: {sr}")
+    if waveform.shape[0] > 1:
+        waveform = waveform.mean(dim=0, keepdim=True)
+    if sr != sample_rate:
+        resampler = torchaudio.transforms.Resample(sr, sample_rate)
+        waveform = resampler(waveform)
+        print(f"已重新采样到 {sample_rate} Hz")
+    model = load_audio_model()
+    with torch.no_grad():
+        logits = model(waveform)
+        pred_idx = logits.argmax().item()
+        pred_label = labels[pred_idx]
+    output_result(pred_label, f"音频: {audio_path}", logits=logits)
+
+
+def predict_text(text: str):
+    pred_label = classify_text(text)
+    output_result(pred_label, "文本输入")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="语音/文本情绪识别工具")
+    parser.add_argument("--audio", type=str, help="音频文件路径，例如 ./audio/unknown.wav")
+    parser.add_argument("--text", type=str, help="文本内容，例如 '我很高兴' ")
+    parser.add_argument("--input", type=str, help="自动识别输入: 若是音频文件则识别音频，否则按文本识别")
+    args = parser.parse_args()
+
+    if args.input:
+        if os.path.exists(args.input) and args.input.lower().endswith(('.wav', '.flac', '.mp3', '.m4a', '.ogg')):
+            predict_audio(args.input)
+            return
+        predict_text(args.input)
+        return
+
+    if args.audio:
+        predict_audio(args.audio)
+
+    if args.text:
+        predict_text(args.text)
+
+    if not args.audio and not args.text and not args.input:
+        default_audio = os.path.join(os.path.dirname(__file__), "..", "audio", "unknown.wav")
+        if os.path.exists(default_audio):
+            print("未指定输入，使用默认音频文件进行识别：", default_audio)
+            predict_audio(default_audio)
+        else:
+            parser.print_help()
+
+
+if __name__ == "__main__":
+    main()
