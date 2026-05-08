@@ -63,24 +63,46 @@ with open(f"{emotion_model_path}/label_encoder.txt", "r") as f:
 labels = [label_map[i] for i in range(4)]
 print("模型标签:", labels)
 
-# 测试代码：生成正弦波音频
+# 为每个情绪定义对应的治愈文案
+healing_texts = {
+    'hap': "你现在的好心情是珍贵的，继续保持内心的阳光，拥抱每一个美好的时刻。",
+    'sad': "难过的时候请允许自己慢下来，给自己多一点耐心与温柔，明天会越来越好。",
+    'ang': "愤怒是你的保护信号，深呼吸一下，给自己一点时间，让心情慢慢平复。",
+    'neu': "平静也是一种力量，保持当下的觉察，你已经在稳稳地前进。"
+}
+
+label_display = {
+    'hap': 'happy',
+    'sad': 'sad',
+    'ang': 'angry',
+    'neu': 'neutral'
+}
+
+# 读取音频并预处理
 sample_rate = 16000
-duration = 3
-frequency = 440
-t = torch.linspace(0, duration, int(sample_rate * duration))
-waveform = torch.sin(2 * torch.pi * frequency * t).unsqueeze(0)
-
-# 保存测试音频
-torchaudio.save("test_audio.wav", waveform, sample_rate)
-
-# 加载音频
 audio_path = "../audio/unknown.wav"  # 修改此路径为你的音频文件
 waveform, sr = torchaudio.load(audio_path)
 print(f"音频形状: {waveform.shape}, 采样率: {sr}")
 
-# 推理
+# 如果是多声道，转换为单声道
+if waveform.shape[0] > 1:
+    waveform = waveform.mean(dim=0, keepdim=True)
+
+# 重新采样到模型期望的 16k
+if sr != sample_rate:
+    resampler = torchaudio.transforms.Resample(sr, sample_rate)
+    waveform = resampler(waveform)
+    print(f"已重新采样到 {sample_rate} Hz")
+
+# 推理并输出情绪与治愈文案
 with torch.no_grad():
     logits = model(waveform)
     pred_idx = logits.argmax().item()
-    print(f"预测结果: {labels[pred_idx]}")
-    print(f"Logits: {logits}")
+    pred_label = labels[pred_idx]
+    display_label = label_display.get(pred_label, pred_label)
+    healing = healing_texts.get(pred_label, "你所感受到的情绪都值得被理解和接纳，给自己多一点温柔。")
+
+print("================ 情绪识别结果 =================")
+print(f"预测情绪: {display_label}")
+print(f"对应治愈文案: {healing}")
+print(f"Logits: {logits}")
