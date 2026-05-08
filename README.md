@@ -5,6 +5,7 @@
 ## 新增功能
 - 识别情绪后自动输出对应治愈文案
 - 支持语音与文本两种输入方式
+- 文本情绪识别采用更强的 Transformer 情感分类模型（英文输入使用 Hugging Face DistilBERT 模型）
 - 支持多声道音频自动合并为单声道
 - 支持非 16kHz 音频自动重采样到模型所需采样率
 
@@ -41,6 +42,7 @@
 
 ## 配置说明
 - `code/ser.py` 当前使用本地加载的 `wav2vec2` 基础模型和预训练情绪分类头。
+- 文本情绪识别使用 Hugging Face 模型 `bhadresh-savani/distilbert-base-uncased-emotion`，中文输入会回退到关键词规则。
 - 识别标签映射为：
   - `hap` → happy
   - `sad` → sad

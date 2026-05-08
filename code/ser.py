@@ -44,6 +44,23 @@ def load_audio_model():
     model.eval()
     return model
 
+text_pipeline = None
+TEXT_MODEL_NAME = "bhadresh-savani/distilbert-base-uncased-emotion"
+
+
+def load_text_model():
+    global text_pipeline
+    if text_pipeline is not None:
+        return text_pipeline
+    from transformers import pipeline
+    text_pipeline = pipeline("text-classification", model=TEXT_MODEL_NAME, return_all_scores=True)
+    return text_pipeline
+
+
+def contains_chinese(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
+
+
 # 加载标签 - 解析 label_encoder.txt
 label_map = {}
 with open(f"{emotion_model_path}/label_encoder.txt", "r") as f:
@@ -76,6 +93,35 @@ sample_rate = 16000
 
 
 def classify_text(text: str) -> str:
+    if not text.strip():
+        return 'neu'
+
+    if contains_chinese(text):
+        return classify_text_with_keywords(text)
+
+    try:
+        classifier = load_text_model()
+        results = classifier(text[:512])[0]
+        if isinstance(results, dict):
+            # 单标签输出
+            label = results['label'].lower()
+        else:
+            # 使用最高分标签
+            label = max(results, key=lambda item: item['score'])['label'].lower()
+
+        if 'sad' in label or label == 'sadness' or 'fear' in label:
+            return 'sad'
+        if 'anger' in label or label == 'disgust':
+            return 'ang'
+        if 'joy' in label or 'love' in label:
+            return 'hap'
+        return 'neu'
+    except Exception as e:
+        print(f"文本情绪模型加载失败，回退到关键词规则: {e}")
+        return classify_text_with_keywords(text)
+
+
+def classify_text_with_keywords(text: str) -> str:
     text_lower = text.lower()
     if any(word in text_lower for word in ['angry', 'anger', '愤怒', '生气', '气愤', '恼火', '暴怒', '恼']):
         return 'ang'
