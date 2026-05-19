@@ -7,3 +7,11 @@ __pycache__/
 *.pyc
 .cache/
 *.log
+finetuned_model/
+finetuned_model_advanced/
+dataset/
+log/
+*.pt
+*.ckpt
+wav2vec2_checkpoints/
+tmpdir/
